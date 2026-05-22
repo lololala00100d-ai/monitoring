@@ -1,0 +1,871 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>System Monitor - Dashboard complet</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300;14..32,400;14..32,500;14..32,600;14..32,700&display=swap" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <link rel="stylesheet" href="dashboard.css">
+</head>
+<body>
+    <div class="app">
+        <!-- Sidebar -->
+        <aside class="sidebar">
+            <div class="logo">
+                <div class="logo-icon">📊</div>
+                <div class="logo-text">
+                    <span class="logo-title">System Monitor</span>
+                    <span class="logo-sub">Performance Dashboard</span>
+                </div>
+            </div>
+            
+            <nav class="nav">
+                <a href="#" class="nav-item active" data-view="overview">
+                    <span class="nav-icon">🏠</span>
+                    <span>Vue d'ensemble</span>
+                </a>
+                <a href="#" class="nav-item" data-view="details">
+                    <span class="nav-icon">📈</span>
+                    <span>Détails système</span>
+                </a>
+                <a href="#" class="nav-item" data-view="sensors">
+                    <span class="nav-icon">🌡️</span>
+                    <span>Tous les capteurs</span>
+                </a>
+                <a href="#" class="nav-item" data-view="disks">
+                    <span class="nav-icon">💿</span>
+                    <span>Disques & Stockage</span>
+                </a>
+                <a href="#" class="nav-item" data-view="network">
+                    <span class="nav-icon">🌐</span>
+                    <span>Réseau & Interfaces</span>
+                </a>
+            </nav>
+            
+            <div class="sidebar-footer">
+                <div class="status-badge" id="connectionStatus">
+                    <span class="status-indicator"></span>
+                    <span>Connexion...</span>
+                </div>
+                <div class="update-info">
+                    <span>🔄 Mise à jour</span>
+                    <strong id="updateCount">0</strong>
+                </div>
+                <div class="update-info" style="margin-top: 8px;">
+                    <span>📡 Rafraîchissement</span>
+                    <strong>2 secondes</strong>
+                </div>
+            </div>
+        </aside>
+        
+        <!-- Main Content -->
+        <main class="main">
+            <header class="main-header">
+                <div>
+                    <h1 id="pageTitle">Vue d'ensemble</h1>
+                    <p class="subtitle" id="pageSubtitle">Aperçu général de votre système</p>
+                </div>
+                <div class="header-actions">
+                    <div class="time-display" id="currentTime">--:--:--</div>
+                    <button class="refresh-btn" id="refreshBtn" title="Actualiser">
+                        <span>↻</span>
+                    </button>
+                </div>
+            </header>
+            
+            <div id="contentContainer">
+                <!-- Le contenu sera injecté ici -->
+            </div>
+        </main>
+    </div>
+    
+    <div id="toastContainer"></div>
+    
+    <script>
+        // ========== GLOBAL VARIABLES ==========
+        let currentView = 'overview';
+        let refreshCount = 0;
+        let lastData = null;
+        let charts = {
+            cpu: null,
+            ram: null,
+            temp: null
+        };
+        let prevNet = null;
+        
+        // ========== UTILITIES ==========
+        function formatBytes(mb) {
+            if (mb > 1000) return (mb / 1000).toFixed(1) + ' GB';
+            return mb.toFixed(0) + ' MB';
+        }
+        
+        function formatFrequency(mhz) {
+            if (mhz >= 1000) return (mhz / 1000).toFixed(1) + ' GHz';
+            return mhz + ' MHz';
+        }
+        
+        function getPercentColor(percent) {
+            if (percent >= 80) return 'danger';
+            if (percent >= 60) return 'warning';
+            return 'success';
+        }
+        
+        function tempColor(temp) {
+            if (temp >= 85) return 'danger';
+            if (temp >= 70) return 'warning';
+            if (temp >= 60) return 'medium';
+            return 'success';
+        }
+        
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toastContainer');
+            const toast = document.createElement('div');
+            toast.className = `toast toast-${type}`;
+            toast.innerHTML = `
+                <div class="toast-icon">${type === 'error' ? '⚠️' : type === 'success' ? '✓' : 'ℹ️'}</div>
+                <div class="toast-message">${message}</div>
+            `;
+            container.appendChild(toast);
+            setTimeout(() => toast.remove(), 4000);
+        }
+        
+        // ========== OVERVIEW VIEW ==========
+        function renderOverview(data) {
+            const cpu = data.cpu || {};
+            const mem = data.memory || {};
+            const net = data.network || {};
+            const disks = data.disks || [];
+            const sensors = data.hardware_sensors || [];
+            
+            let totalDiskGb = 0;
+            let usedDiskGb = 0;
+            disks.forEach(disk => {
+                totalDiskGb += disk.total_gb || 0;
+                usedDiskGb += disk.used_gb || 0;
+            });
+            const diskPercent = totalDiskGb > 0 ? (usedDiskGb / totalDiskGb) * 100 : 0;
+            
+            const temps = sensors.filter(s => s.type === 'Temperature').slice(0, 6);
+            const fans = sensors.filter(s => s.type === 'Fan').slice(0, 4);
+            const loads = sensors.filter(s => s.type === 'Load').slice(0, 4);
+            
+            return `
+                <div class="view-container">
+                    <div class="stats-grid">
+                        <div class="stat-card">
+                            <div class="stat-header">
+                                <span class="stat-icon">🖥️</span>
+                                <span class="stat-title">Processeur</span>
+                            </div>
+                            <div class="stat-value">${(cpu.usage_total || 0).toFixed(1)}<span class="stat-unit">%</span></div>
+                            <div class="progress-bar">
+                                <div class="progress-fill ${getPercentColor(cpu.usage_total || 0)}" style="width: ${cpu.usage_total || 0}%"></div>
+                            </div>
+                            <div class="stat-detail">
+                                <span>${formatFrequency(cpu.frequency_current)}</span>
+                                <span>${cpu.core_count_logical || 0} cœurs</span>
+                            </div>
+                        </div>
+                        
+                        <div class="stat-card">
+                            <div class="stat-header">
+                                <span class="stat-icon">💾</span>
+                                <span class="stat-title">Mémoire RAM</span>
+                            </div>
+                            <div class="stat-value">${(mem.percent || 0).toFixed(1)}<span class="stat-unit">%</span></div>
+                            <div class="progress-bar">
+                                <div class="progress-fill ${getPercentColor(mem.percent || 0)}" style="width: ${mem.percent || 0}%"></div>
+                            </div>
+                            <div class="stat-detail">
+                                <span>${(mem.used_gb || 0).toFixed(1)} / ${(mem.total_gb || 0).toFixed(0)} GB</span>
+                                <span>Libre: ${(mem.available_gb || 0).toFixed(1)} GB</span>
+                            </div>
+                        </div>
+                        
+                        <div class="stat-card">
+                            <div class="stat-header">
+                                <span class="stat-icon">💿</span>
+                                <span class="stat-title">Stockage total</span>
+                            </div>
+                            <div class="stat-value">${diskPercent.toFixed(1)}<span class="stat-unit">%</span></div>
+                            <div class="progress-bar">
+                                <div class="progress-fill ${getPercentColor(diskPercent)}" style="width: ${diskPercent}%"></div>
+                            </div>
+                            <div class="stat-detail">
+                                <span>${usedDiskGb.toFixed(1)} / ${totalDiskGb.toFixed(0)} GB</span>
+                                <span>${disks.length} disque(s)</span>
+                            </div>
+                        </div>
+                        
+                        <div class="stat-card">
+                            <div class="stat-header">
+                                <span class="stat-icon">🌐</span>
+                                <span class="stat-title">Réseau</span>
+                            </div>
+                            <div class="stat-value" style="font-size: 24px;">${formatBytes(net.bytes_recv_mb || 0)}</div>
+                            <div class="stat-detail">
+                                <span>📥 Reçu: ${formatBytes(net.bytes_recv_mb || 0)}</span>
+                                <span>📤 Envoyé: ${formatBytes(net.bytes_sent_mb || 0)}</span>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div class="charts-grid">
+                        <div class="chart-card">
+                            <div class="chart-header">
+                                <h3>📈 Utilisation CPU</h3>
+                                <span class="chart-subtitle">Évolution sur 60 secondes</span>
+                            </div>
+                            <canvas id="cpuChart" width="400" height="200"></canvas>
+                        </div>
+                        <div class="chart-card">
+                            <div class="chart-header">
+                                <h3>📊 Utilisation RAM</h3>
+                                <span class="chart-subtitle">Évolution sur 60 secondes</span>
+                            </div>
+                            <canvas id="ramChart" width="400" height="200"></canvas>
+                        </div>
+                    </div>
+                    
+                    ${temps.length > 0 ? `
+                        <div class="sensor-section">
+                            <h3>🌡️ Températures</h3>
+                            <div class="sensors-grid">
+                                ${temps.map(s => `
+                                    <div class="sensor-card">
+                                        <div class="sensor-card-name">${s.name}</div>
+                                        <div class="sensor-card-value ${tempColor(s.value)}">${s.value}°C</div>
+                                        <div class="progress-bar small">
+                                            <div class="progress-fill ${tempColor(s.value)}" style="width: ${Math.min(100, (s.value / 100) * 100)}%"></div>
+                                        </div>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        </div>
+                    ` : ''}
+                    
+                    <div class="sensors-row">
+                        ${fans.length > 0 ? `
+                            <div class="sensor-section half">
+                                <h3>🌀 Ventilateurs</h3>
+                                ${fans.map(s => `
+                                    <div class="sensor-item">
+                                        <span class="sensor-name">${s.name}</span>
+                                        <span class="sensor-value">${s.value} RPM</span>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        ` : ''}
+                        
+                        ${loads.length > 0 ? `
+                            <div class="sensor-section half">
+                                <h3>⚡ Charges</h3>
+                                ${loads.map(s => `
+                                    <div class="sensor-item">
+                                        <span class="sensor-name">${s.name}</span>
+                                        <span class="sensor-value">${s.value}%</span>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        ` : ''}
+                    </div>
+                </div>
+            `;
+        }
+        
+        // ========== DETAILS VIEW ==========
+        function renderDetails(data) {
+            const cpu = data.cpu || {};
+            const mem = data.memory || {};
+            const battery = data.battery;
+            const sensors = data.hardware_sensors || [];
+            
+            const temps = sensors.filter(s => s.type === 'Temperature');
+            const fans = sensors.filter(s => s.type === 'Fan');
+            const voltages = sensors.filter(s => s.type === 'Voltage');
+            const powers = sensors.filter(s => s.type === 'Power');
+            const clocks = sensors.filter(s => s.type === 'Clock');
+            const loads = sensors.filter(s => s.type === 'Load');
+            
+            let coresHtml = '';
+            if (cpu.usage_per_core && cpu.usage_per_core.length) {
+                coresHtml = `
+                    <div class="details-section">
+                        <h3>🎛️ Cœurs individuels</h3>
+                        <div class="cores-list">
+                            ${cpu.usage_per_core.map((usage, idx) => `
+                                <div class="core-item">
+                                    <span>Cœur ${idx}</span>
+                                    <div class="mini-bar">
+                                        <div class="mini-fill ${getPercentColor(usage)}" style="width: ${usage}%"></div>
+                                    </div>
+                                    <span class="core-percent">${usage.toFixed(0)}%</span>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                `;
+            }
+            
+            return `
+                <div class="view-container">
+                    <div class="details-grid">
+                        <div class="details-section">
+                            <h3>🖥️ Processeur - Détails</h3>
+                            <div class="detail-row">
+                                <span>Fréquence actuelle</span>
+                                <strong>${formatFrequency(cpu.frequency_current)}</strong>
+                            </div>
+                            <div class="detail-row">
+                                <span>Fréquence minimum</span>
+                                <strong>${formatFrequency(cpu.frequency_min)}</strong>
+                            </div>
+                            <div class="detail-row">
+                                <span>Fréquence maximum</span>
+                                <strong>${formatFrequency(cpu.frequency_max)}</strong>
+                            </div>
+                            <div class="detail-row">
+                                <span>Cœurs physiques</span>
+                                <strong>${cpu.core_count_physical || 0}</strong>
+                            </div>
+                            <div class="detail-row">
+                                <span>Cœurs logiques</span>
+                                <strong>${cpu.core_count_logical || 0}</strong>
+                            </div>
+                            <div class="detail-row">
+                                <span>Charge totale</span>
+                                <strong>${(cpu.usage_total || 0).toFixed(1)}%</strong>
+                            </div>
+                        </div>
+                        
+                        <div class="details-section">
+                            <h3>💾 Mémoire - Détails</h3>
+                            <div class="detail-row">
+                                <span>RAM totale</span>
+                                <strong>${(mem.total_gb || 0).toFixed(0)} GB</strong>
+                            </div>
+                            <div class="detail-row">
+                                <span>RAM utilisée</span>
+                                <strong>${(mem.used_gb || 0).toFixed(1)} GB</strong>
+                            </div>
+                            <div class="detail-row">
+                                <span>RAM disponible</span>
+                                <strong>${(mem.available_gb || 0).toFixed(1)} GB</strong>
+                            </div>
+                            <div class="detail-row">
+                                <span>Pourcentage utilisé</span>
+                                <strong>${(mem.percent || 0).toFixed(1)}%</strong>
+                            </div>
+                            ${mem.swap_total_gb > 0 ? `
+                                <div class="detail-row">
+                                    <span>Swap total</span>
+                                    <strong>${(mem.swap_total_gb || 0).toFixed(0)} GB</strong>
+                                </div>
+                                <div class="detail-row">
+                                    <span>Swap utilisé</span>
+                                    <strong>${(mem.swap_used_gb || 0).toFixed(1)} GB (${mem.swap_percent || 0}%)</strong>
+                                </div>
+                            ` : ''}
+                        </div>
+                        
+                        ${battery ? `
+                            <div class="details-section">
+                                <h3>🔋 Batterie</h3>
+                                <div class="detail-row">
+                                    <span>Charge</span>
+                                    <strong>${battery.percent}%</strong>
+                                </div>
+                                <div class="progress-bar">
+                                    <div class="progress-fill ${getPercentColor(battery.percent)}" style="width: ${battery.percent}%"></div>
+                                </div>
+                                <div class="detail-row">
+                                    <span>État</span>
+                                    <strong>${battery.charging ? '⚡ En charge' : '🔋 Sur batterie'}</strong>
+                                </div>
+                                ${battery.time_left_min > 0 ? `
+                                    <div class="detail-row">
+                                        <span>Autonomie restante</span>
+                                        <strong>${Math.floor(battery.time_left_min / 60)}h ${battery.time_left_min % 60}min</strong>
+                                    </div>
+                                ` : ''}
+                            </div>
+                        ` : ''}
+                        
+                        ${temps.length > 0 ? `
+                            <div class="details-section">
+                                <h3>🌡️ Températures (${temps.length})</h3>
+                                ${temps.slice(0, 10).map(s => `
+                                    <div class="detail-row">
+                                        <span>${s.name.substring(0, 30)}</span>
+                                        <strong class="${tempColor(s.value)}">${s.value}°C</strong>
+                                    </div>
+                                `).join('')}
+                                ${temps.length > 10 ? `<div class="detail-row"><span>...</span><strong>+${temps.length - 10} autres</strong></div>` : ''}
+                            </div>
+                        ` : ''}
+                        
+                        ${fans.length > 0 ? `
+                            <div class="details-section">
+                                <h3>🌀 Ventilateurs (${fans.length})</h3>
+                                ${fans.slice(0, 8).map(s => `
+                                    <div class="detail-row">
+                                        <span>${s.name.substring(0, 30)}</span>
+                                        <strong>${s.value} RPM</strong>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        ` : ''}
+                        
+                        ${voltages.length > 0 ? `
+                            <div class="details-section">
+                                <h3>⚡ Tensions (${voltages.length})</h3>
+                                ${voltages.slice(0, 8).map(s => `
+                                    <div class="detail-row">
+                                        <span>${s.name.substring(0, 30)}</span>
+                                        <strong>${s.value} V</strong>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        ` : ''}
+                        
+                        ${powers.length > 0 ? `
+                            <div class="details-section">
+                                <h3>🔋 Puissances (${powers.length})</h3>
+                                ${powers.slice(0, 8).map(s => `
+                                    <div class="detail-row">
+                                        <span>${s.name.substring(0, 30)}</span>
+                                        <strong>${s.value} W</strong>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        ` : ''}
+                        
+                        ${clocks.length > 0 ? `
+                            <div class="details-section">
+                                <h3>⏱️ Fréquences (${clocks.length})</h3>
+                                ${clocks.slice(0, 8).map(s => `
+                                    <div class="detail-row">
+                                        <span>${s.name.substring(0, 30)}</span>
+                                        <strong>${s.value} MHz</strong>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        ` : ''}
+                        
+                        ${loads.length > 0 ? `
+                            <div class="details-section">
+                                <h3>⚡ Charges (${loads.length})</h3>
+                                ${loads.slice(0, 8).map(s => `
+                                    <div class="detail-row">
+                                        <span>${s.name.substring(0, 30)}</span>
+                                        <strong>${s.value}%</strong>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        ` : ''}
+                    </div>
+                    ${coresHtml}
+                </div>
+            `;
+        }
+        
+        // ========== ALL SENSORS VIEW ==========
+        function renderAllSensors(data) {
+            const sensors = data.hardware_sensors || [];
+            
+            if (!sensors.length) {
+                return `
+                    <div class="view-container">
+                        <div class="empty-state">
+                            <div class="empty-icon">🌡️</div>
+                            <h3>Aucun capteur détecté</h3>
+                            <p>Pour voir les températures, ventilateurs et autres capteurs :</p>
+                            <ol>
+                                <li>Télécharge <strong>LibreHardwareMonitor</strong></li>
+                                <li>Lance-le <strong>en tant qu'administrateur</strong></li>
+                                <li>Active l'option "WMI" dans les paramètres</li>
+                                <li>Rafraîchis cette page</li>
+                            </ol>
+                            <a href="https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases" target="_blank" class="btn-link">
+                                Télécharger LibreHardwareMonitor →
+                            </a>
+                        </div>
+                    </div>
+                `;
+            }
+            
+            const groups = {
+                Temperature: [],
+                Fan: [],
+                Load: [],
+                Clock: [],
+                Voltage: [],
+                Power: []
+            };
+            
+            sensors.forEach(s => {
+                if (groups[s.type]) groups[s.type].push(s);
+                else groups[s.type] = [s];
+            });
+            
+            const typeIcons = {
+                Temperature: '🌡️',
+                Fan: '🌀',
+                Load: '⚡',
+                Clock: '⏱️',
+                Voltage: '⚡',
+                Power: '🔋'
+            };
+            
+            let html = '<div class="view-container"><div class="sensors-full">';
+            
+            for (const [type, items] of Object.entries(groups)) {
+                if (items.length === 0) continue;
+                
+                html += `
+                    <div class="sensor-group">
+                        <div class="sensor-group-header">
+                            <span class="sensor-group-icon">${typeIcons[type] || '📊'}</span>
+                            <h3>${type} (${items.length})</h3>
+                        </div>
+                        <div class="sensor-list">
+                            ${items.map(s => `
+                                <div class="sensor-item-full">
+                                    <div class="sensor-info">
+                                        <span class="sensor-name-full">${s.name}</span>
+                                        ${s.min ? `<span class="sensor-range">min: ${s.min}</span>` : ''}
+                                        ${s.max ? `<span class="sensor-range">max: ${s.max}</span>` : ''}
+                                    </div>
+                                    <div class="sensor-value-full ${type === 'Temperature' && s.value > 75 ? 'warning' : ''}">
+                                        ${s.value} ${type === 'Temperature' ? '°C' : type === 'Fan' ? 'RPM' : type === 'Load' ? '%' : type === 'Clock' ? 'MHz' : type === 'Voltage' ? 'V' : type === 'Power' ? 'W' : ''}
+                                    </div>
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                `;
+            }
+            
+            html += '</div></div>';
+            return html;
+        }
+        
+        // ========== DISKS VIEW ==========
+        function renderDisks(data) {
+            const disks = data.disks || [];
+            const diskIo = data.disk_io || {};
+            
+            if (!disks.length) {
+                return `
+                    <div class="view-container">
+                        <div class="empty-state">
+                            <div class="empty-icon">💿</div>
+                            <h3>Aucun disque détecté</h3>
+                        </div>
+                    </div>
+                `;
+            }
+            
+            return `
+                <div class="view-container">
+                    ${Object.keys(diskIo).length > 0 ? `
+                        <div class="stats-grid" style="margin-bottom: 24px;">
+                            <div class="stat-card">
+                                <div class="stat-header">
+                                    <span class="stat-icon">📖</span>
+                                    <span class="stat-title">Lecture disque</span>
+                                </div>
+                                <div class="stat-value" style="font-size: 28px;">${formatBytes(diskIo.read_mb || 0)}</div>
+                                <div class="stat-detail">Total depuis démarrage</div>
+                            </div>
+                            <div class="stat-card">
+                                <div class="stat-header">
+                                    <span class="stat-icon">✍️</span>
+                                    <span class="stat-title">Écriture disque</span>
+                                </div>
+                                <div class="stat-value" style="font-size: 28px;">${formatBytes(diskIo.write_mb || 0)}</div>
+                                <div class="stat-detail">Total depuis démarrage</div>
+                            </div>
+                        </div>
+                    ` : ''}
+                    
+                    <div class="disks-full">
+                        ${disks.map(disk => `
+                            <div class="disk-card">
+                                <div class="disk-card-header">
+                                    <div class="disk-icon">💿</div>
+                                    <div class="disk-title">
+                                        <h3>${disk.device}</h3>
+                                        <span class="disk-mount">${disk.mountpoint}</span>
+                                    </div>
+                                    <span class="disk-type">${disk.fstype}</span>
+                                </div>
+                                <div class="disk-stats">
+                                    <div class="disk-usage-bar">
+                                        <div class="progress-bar">
+                                            <div class="progress-fill ${getPercentColor(disk.percent)}" style="width: ${disk.percent}%"></div>
+                                        </div>
+                                        <span class="disk-percent">${disk.percent}% utilisé</span>
+                                    </div>
+                                    <div class="disk-space">
+                                        <div class="disk-space-item">
+                                            <span>💾 Utilisé</span>
+                                            <strong>${disk.used_gb} GB</strong>
+                                        </div>
+                                        <div class="disk-space-item">
+                                            <span>📀 Libre</span>
+                                            <strong>${disk.free_gb} GB</strong>
+                                        </div>
+                                        <div class="disk-space-item">
+                                            <span>📦 Total</span>
+                                            <strong>${disk.total_gb} GB</strong>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        `).join('')}
+                    </div>
+                </div>
+            `;
+        }
+        
+        // ========== NETWORK VIEW ==========
+        function renderNetwork(data) {
+            const net = data.network || {};
+            const interfaces = net.interfaces || [];
+            
+            let sentSpeed = '—', recvSpeed = '—';
+            if (prevNet && net.bytes_sent_mb !== undefined && net.bytes_recv_mb !== undefined && data.timestamp) {
+                const dt = (data.timestamp - prevNet.ts);
+                if (dt > 0 && dt < 5) {
+                    sentSpeed = ((net.bytes_sent_mb - prevNet.sent) / dt).toFixed(2) + ' MB/s';
+                    recvSpeed = ((net.bytes_recv_mb - prevNet.recv) / dt).toFixed(2) + ' MB/s';
+                }
+            }
+            prevNet = { sent: net.bytes_sent_mb || 0, recv: net.bytes_recv_mb || 0, ts: data.timestamp };
+            
+            const activeInterfaces = interfaces.filter(i => i.isup);
+            
+            return `
+                <div class="view-container">
+                    <div class="stats-grid">
+                        <div class="stat-card">
+                            <div class="stat-header">
+                                <span class="stat-icon">📥</span>
+                                <span class="stat-title">Vitesse de téléchargement</span>
+                            </div>
+                            <div class="stat-value" style="font-size: 32px;">${recvSpeed}</div>
+                            <div class="stat-detail">Vitesse instantanée</div>
+                        </div>
+                        <div class="stat-card">
+                            <div class="stat-header">
+                                <span class="stat-icon">📤</span>
+                                <span class="stat-title">Vitesse d'envoi</span>
+                            </div>
+                            <div class="stat-value" style="font-size: 32px;">${sentSpeed}</div>
+                            <div class="stat-detail">Vitesse instantanée</div>
+                        </div>
+                    </div>
+                    
+                    <div class="stats-grid">
+                        <div class="stat-card">
+                            <div class="stat-header">
+                                <span class="stat-icon">📊</span>
+                                <span class="stat-title">Trafic total reçu</span>
+                            </div>
+                            <div class="stat-value" style="font-size: 28px;">${formatBytes(net.bytes_recv_mb || 0)}</div>
+                        </div>
+                        <div class="stat-card">
+                            <div class="stat-header">
+                                <span class="stat-icon">📊</span>
+                                <span class="stat-title">Trafic total envoyé</span>
+                            </div>
+                            <div class="stat-value" style="font-size: 28px;">${formatBytes(net.bytes_sent_mb || 0)}</div>
+                        </div>
+                    </div>
+                    
+                    <div class="sensor-section">
+                        <h3>🌐 Interfaces réseau (${activeInterfaces.length} active${activeInterfaces.length > 1 ? 's' : ''})</h3>
+                        <div class="interfaces-list">
+                            ${interfaces.map(iface => `
+                                <div class="interface-card ${iface.isup ? 'active' : 'inactive'}">
+                                    <div class="interface-header">
+                                        <span class="interface-name">${iface.name}</span>
+                                        <span class="interface-status">${iface.isup ? '🟢 Actif' : '⚫ Inactif'}</span>
+                                    </div>
+                                    ${iface.speed_mbps > 0 ? `
+                                        <div class="interface-speed">⚡ ${iface.speed_mbps} Mbps</div>
+                                    ` : ''}
+                                </div>
+                            `).join('')}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+        
+        // ========== CHART MANAGEMENT ==========
+        function initCharts() {
+            const cpuCtx = document.getElementById('cpuChart')?.getContext('2d');
+            const ramCtx = document.getElementById('ramChart')?.getContext('2d');
+            
+            if (cpuCtx && !charts.cpu) {
+                charts.cpu = new Chart(cpuCtx, {
+                    type: 'line',
+                    data: { labels: [], datasets: [{ label: 'CPU %', data: [], borderColor: '#3b82f6', backgroundColor: 'rgba(59,130,246,0.1)', borderWidth: 2, fill: true, tension: 0.4 }] },
+                    options: { responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { y: { min: 0, max: 100, grid: { color: '#e2e8f0' } }, x: { ticks: { display: false } } } }
+                });
+            }
+            
+            if (ramCtx && !charts.ram) {
+                charts.ram = new Chart(ramCtx, {
+                    type: 'line',
+                    data: { labels: [], datasets: [{ label: 'RAM %', data: [], borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,0.1)', borderWidth: 2, fill: true, tension: 0.4 }] },
+                    options: { responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { y: { min: 0, max: 100, grid: { color: '#e2e8f0' } }, x: { ticks: { display: false } } } }
+                });
+            }
+        }
+        
+        function updateCharts(data) {
+            if (!charts.cpu && !charts.ram) initCharts();
+            
+            if (data.history) {
+                if (charts.cpu && data.history.cpu) {
+                    charts.cpu.data.datasets[0].data = data.history.cpu.map(p => p.value);
+                    charts.cpu.update('none');
+                }
+                if (charts.ram && data.history.ram) {
+                    charts.ram.data.datasets[0].data = data.history.ram.map(p => p.value);
+                    charts.ram.update('none');
+                }
+            }
+        }
+        
+        // ========== RENDER BASED ON VIEW ==========
+        function render(data) {
+            if (!data) return;
+            
+            const container = document.getElementById('contentContainer');
+            let content = '';
+            
+            switch(currentView) {
+                case 'overview':
+                    content = renderOverview(data);
+                    break;
+                case 'details':
+                    content = renderDetails(data);
+                    break;
+                case 'sensors':
+                    content = renderAllSensors(data);
+                    break;
+                case 'disks':
+                    content = renderDisks(data);
+                    break;
+                case 'network':
+                    content = renderNetwork(data);
+                    break;
+                default:
+                    content = renderOverview(data);
+            }
+            
+            container.innerHTML = content;
+            
+            setTimeout(() => {
+                initCharts();
+                updateCharts(data);
+            }, 50);
+        }
+        
+        // ========== FETCH DATA ==========
+        async function fetchData() {
+            try {
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 5000);
+                const response = await fetch('/api/sensors', { signal: controller.signal });
+                clearTimeout(timeoutId);
+                
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                const data = await response.json();
+                
+                lastData = data;
+                refreshCount++;
+                document.getElementById('updateCount').textContent = refreshCount;
+                
+                const statusBadge = document.getElementById('connectionStatus');
+                statusBadge.className = 'status-badge connected';
+                statusBadge.innerHTML = '<span class="status-indicator"></span><span>Connecté</span>';
+                
+                render(data);
+                
+            } catch (error) {
+                console.error('Fetch error:', error);
+                const statusBadge = document.getElementById('connectionStatus');
+                statusBadge.className = 'status-badge disconnected';
+                statusBadge.innerHTML = '<span class="status-indicator"></span><span>Déconnecté</span>';
+                
+                if (lastData) {
+                    render(lastData);
+                    showToast('Connexion perdue, affichage des dernières données', 'warning');
+                } else {
+                    document.getElementById('contentContainer').innerHTML = `
+                        <div class="empty-state">
+                            <div class="empty-icon">🔌</div>
+                            <h3>Connexion au serveur perdue</h3>
+                            <p>Vérifie que server.py est bien lancé</p>
+                            <code>python server.py</code>
+                        </div>
+                    `;
+                }
+            }
+        }
+        
+        // ========== NAVIGATION ==========
+        function setupNavigation() {
+            document.querySelectorAll('.nav-item').forEach(item => {
+                item.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    const view = item.dataset.view;
+                    currentView = view;
+                    
+                    document.querySelectorAll('.nav-item').forEach(nav => nav.classList.remove('active'));
+                    item.classList.add('active');
+                    
+                    const titles = {
+                        overview: { title: 'Vue d\'ensemble', subtitle: 'Aperçu général de votre système' },
+                        details: { title: 'Détails système', subtitle: 'Toutes les informations détaillées' },
+                        sensors: { title: 'Tous les capteurs', subtitle: 'Températures, ventilateurs, tensions, puissances' },
+                        disks: { title: 'Disques & Stockage', subtitle: 'Espace disque et I/O' },
+                        network: { title: 'Réseau', subtitle: 'Trafic et interfaces réseau' }
+                    };
+                    
+                    document.getElementById('pageTitle').textContent = titles[view].title;
+                    document.getElementById('pageSubtitle').textContent = titles[view].subtitle;
+                    
+                    if (lastData) render(lastData);
+                });
+            });
+        }
+        
+        // ========== TIME UPDATE ==========
+        function updateTime() {
+            const now = new Date();
+            document.getElementById('currentTime').textContent = now.toLocaleTimeString('fr-FR');
+        }
+        
+        // ========== INIT ==========
+        document.addEventListener('DOMContentLoaded', () => {
+            setupNavigation();
+            updateTime();
+            setInterval(updateTime, 1000);
+            fetchData();
+            setInterval(fetchData, 2000);
+            
+            document.getElementById('refreshBtn').addEventListener('click', () => {
+                fetchData();
+                showToast('Actualisation manuelle', 'info');
+            });
+        });
+    </script>
+</body>
+</html>
